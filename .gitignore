@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.csv.orig
+
+# Arduino build artefacts
+build/
+*.hex
+*.bin
+*.elf
+*.map
+
+# OS / editor
+Thumbs.db
+.DS_Store
+*.swp
+.vscode/
