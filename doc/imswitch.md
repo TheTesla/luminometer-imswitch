@@ -1,5 +1,36 @@
 # ImSwitch-Installation & API-Besonderheiten
 
+## Spannungsverlauf als „Kamerabild" in der ImSwitch-LiveView
+
+ImSwitch-Detektoren sind bildliefernd — also liefert der Logger den
+Spannungsverlauf als Bild: Ein Streifendiagramm (matplotlib, Agg,
+offscreen) wird kontinuierlich gerendert und als **MJPEG-Stream** auf
+`http://localhost:8030/stream.mjpg` bereitgestellt (Logger-Flag
+`--stream`). ImSwitch bindet diesen Stream als Detektor
+`StripChartCamera` ein und zeigt ihn in der LiveView wie ein
+Mikroskopbild.
+
+Dazu sind zwei einmalige Anpassungen nötig:
+
+1. **OpenCV-URL-Patch** (3 Zeilen): `opencvcam.py` im ImSwitch-Paket
+   erzwingt auf Windows `CAP_DSHOW`, was keine URLs öffnen kann. Der
+   Patch (im Repository dokumentiert, automatisch angewendet durch das
+   Skript `src/software/patch_imswitch_opencvcam.py`) erlaubt
+   `http://`-Quellen über den Standard-FFMPEG-Backend. Eine Sicherung
+   `opencvcam.py.orig` wird angelegt.
+2. **Setup-JSON**: In
+   `ImSwitchConfig/imcontrol_setups/example_virtual_microscope.json`
+   ist der Detektor `StripChartCamera` (OpenCVCamManager,
+   `cameraListIndex: http://localhost:8030/stream.mjpg`) eingetragen.
+
+**Startreihenfolge** (wichtig: der Stream muss laufen, bevor ImSwitch
+startet, sonst fällt die Kamera auf einen Mock zurück):
+
+1. `python pdf10a2_logger.py --ip 192.168.4.1 --stream --imswitch http://localhost:8001`
+2. ImSwitch (neu) starten: `python -m imswitch --headless --http-port 8001 --no-ssl`
+3. Web-GUI öffnen (`http://localhost:8001/imswitch/index.html`) →
+   LiveView → Detektor `StripChartCamera` wählen.
+
 ## Installation (Windows, Python 3.13)
 
 ```

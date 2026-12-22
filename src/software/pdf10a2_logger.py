@@ -113,6 +113,100 @@ class ImSwitchExcitation:
                 pass
 
 
+class StripChartStreamer:
+    """Renders the voltage trace as a strip-chart image and serves it as an
+    MJPEG stream, so ImSwitch can display it as if it were a microscope
+    camera (OpenCVCamManager with an http:// source URL).
+
+    The chart is drawn with matplotlib (Agg, offscreen) into a fixed-size
+    RGB frame, continuously re-rendered from the logger's plot data.
+    """
+
+    WIDTH, HEIGHT = 640, 360
+
+    def __init__(self, port: int = 8030):
+        self.port = port
+        self.latest_jpeg: bytes = self._placeholder_jpeg()
+        from matplotlib.figure import Figure
+        self.fig = Figure(figsize=(self.WIDTH / 100, self.HEIGHT / 100), dpi=100)
+        self.ax = self.fig.add_axes([0.12, 0.16, 0.85, 0.72])
+        self.ax.set_facecolor("#101418")
+        self.fig.patch.set_facecolor("#101418")
+        self.ax.tick_params(colors="#cfd8dc", labelsize=7)
+        for spine in self.ax.spines.values():
+            spine.set_color("#455a64")
+        (self._line,) = self.ax.plot([], [], lw=1.0, color="#4fc3f7")
+        self.ax.set_xlabel("Time [s]", color="#cfd8dc", fontsize=8)
+        self.ax.set_ylabel("Detector voltage [V]", color="#cfd8dc", fontsize=8)
+        self._title = self.ax.set_title("PDF10A2 — live strip chart",
+                                        color="#eceff1", fontsize=9)
+        self._server = None
+
+    def _placeholder_jpeg(self) -> bytes:
+        import io
+        from PIL import Image
+        img = Image.new("RGB", (self.WIDTH, self.HEIGHT), (16, 20, 24))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG")
+        return buf.getvalue()
+
+    def render(self, t_vals: list[float], v_vals: list[float]) -> None:
+        """Re-render the chart from the logger's current data (called
+        periodically from the plot update loop)."""
+        import io
+        self._line.set_data(t_vals[-2000:], v_vals[-2000:])
+        if t_vals:
+            t0 = t_vals[max(0, len(t_vals) - 2000)]
+            t1 = t_vals[-1]
+            self.ax.set_xlim(t0, t1 + max(0.5, (t1 - t0) * 0.02))
+            finite = [v for v in v_vals[-2000:] if np.isfinite(v)]
+            if finite:
+                lo, hi = min(finite), max(finite)
+                pad = max(1e-3, (hi - lo) * 0.1)
+                self.ax.set_ylim(lo - pad, hi + pad)
+        buf = io.BytesIO()
+        self.fig.savefig(buf, format="jpeg", facecolor=self.fig.get_facecolor())
+        self.latest_jpeg = buf.getvalue()
+
+    def start(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if not self.path.startswith("/stream"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"--frame\r\n"
+                                         b"Content-Type: image/jpeg\r\n\r\n")
+                        self.wfile.write(outer.latest_jpeg)
+                        self.wfile.write(b"\r\n")
+                        time.sleep(1.0 / 25)   # ~25 fps chart refresh
+                except Exception:
+                    pass   # client disconnected
+
+            def log_message(self, *args):
+                pass
+
+        self._server = HTTPServer(("0.0.0.0", self.port), Handler)
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        print(f"Strip-chart MJPEG stream: http://localhost:{self.port}/stream.mjpg")
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server = None
+
+
 def fetch_batch(ip: str, first: int | None, n: int,
                 timeout: float = 2.0) -> dict:
     """Request samples starting at number `first` (None = oldest available)."""
@@ -141,6 +235,11 @@ def main() -> None:
                     help="optional: base URL of a running ImSwitch server "
                          "(e.g. http://localhost:8001) — enables excitation "
                          "switching with key 'e'")
+    ap.add_argument("--stream", action="store_true",
+                    help="render the trace as an MJPEG strip chart on "
+                         "http://localhost:8030/stream.mjpg so ImSwitch can "
+                         "display it as a 'camera' image (requires the "
+                         "opencvcam URL patch, see doc/imswitch.md)")
     args = ap.parse_args()
 
     # Wait for the Giga to become reachable instead of crashing immediately
@@ -160,6 +259,10 @@ def main() -> None:
         excitation = ImSwitchExcitation(args.imswitch)
         print(f"ImSwitch excitation control active at {args.imswitch} "
               f"(key 'e' toggles {LED_NAME} on/off)")
+    streamer = None
+    if args.stream:
+        streamer = StripChartStreamer()
+        streamer.start()
     print("Keys in the plot window:  m = set mark,  e = toggle excitation,  q = quit")
 
     # Plot data: time axis derived from sample numbers (jitter-free)
@@ -271,6 +374,11 @@ def main() -> None:
                 lo, hi = min(finite), max(finite)
                 pad = max(1e-3, (hi - lo) * 0.1)
                 ax.set_ylim(lo - pad, hi + pad)
+        if streamer is not None:
+            try:
+                streamer.render(t_vals, v_vals)
+            except Exception:
+                pass   # chart rendering must never break the logger
         return (line,)
 
     anim = FuncAnimation(fig, update, interval=100, blit=False,
