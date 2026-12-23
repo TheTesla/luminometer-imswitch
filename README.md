@@ -56,6 +56,7 @@ Struktur nach OSH-Guide / oshop-e-testing-module:
 ├── src/
 │   ├── firmware/       # giga_voltage_server.ino (Arduino Giga R1 WiFi)
 │   └── software/       # pdf10a2_logger.py (Python 3.10+, requests/matplotlib)
+├── tests/              # Logger-Tests gegen simulierten Giga und ImSwitch
 ├── res/                # Ergebnisse, Beispieldaten
 │   └── example_measurement.csv
 ├── LICENSES/           # REUSE/SPDX-Lizenztexte

@@ -16,7 +16,7 @@ USB-Anschluss nötig, Stromversorgung über USB-Netzteil/VIN ausreichend).
 | Netto-Abtastrate | **50 Hz** (eine Ausgabe pro 20 Rohsamples) |
 | Speicherung | uint16-Rohwerte (kompakt, 2 Byte) im Ringpuffer im **externen 8-MB-SDRAM** |
 | Ringpuffer | 131 072 Samples ≈ 43,7 min (per `RING_SIZE` bis ~4 Mio. Samples ≈ 23 h skalierbar) |
-| Sample-Counter | Fortlaufende Nummer jedes 50-Hz-Samples seit Boot, zählt unabhängig von Abfragen, nie Reset |
+| Sample-Counter | Fortlaufende Nummer jedes 50-Hz-Samples seit Boot, einschließlich verlorener, zählt unabhängig von Abfragen, nie Reset |
 
 Der Ringpuffer ist **nicht-verzehrend**: Abfragen entnehmen nichts, sie
 sind idempotent — eine verlorene HTTP-Antwort kann einfach wiederholt
@@ -37,6 +37,9 @@ Antwort:
  "counter": 8405,
  "oldest_available": 7334,
  "overrun": false,
+ "lost_total": 0,
+ "lost_before": 0,
+ "boot_id": 2745344416,
  "fs_hz": 50,
  "samples_v": [1.234567, ...]}
 ```
@@ -46,13 +49,45 @@ Fallunterscheidungen:
 | Fall | Verhalten |
 |---|---|
 | `first` weggelassen | Lieferung ab dem ältesten verfügbaren Sample (Bootstrap) |
-| `oldest_available ≤ first ≤ counter` | `n = min(n_max, counter − first + 1)` Werte ab `first`; sind mindestens `n_max` im Puffer, genau `n_max` |
+| `oldest_available ≤ first ≤ counter` | `n = min(n_max, counter − first + 1)` Werte ab `first`; sind mindestens `n_max` im Puffer, genau `n_max`. Ausnahme: Vor einer Verlustlücke endet die Antwort früher |
+| `first` liegt in einer Verlustlücke | Lieferung ab dem ersten Sample hinter der Lücke, `first_sample > first`, `overrun` bleibt `false`; `lost_before` nennt die übersprungenen Samples |
 | `first < oldest_available` (überschrieben) | `"overrun": true`, Lieferung ab `oldest_available`; die Lücke ist unwiederbringlich verloren |
 | `first > counter` (noch nicht erfasst) | `"n": 0` — der Client wartet und fragt erneut |
 
 Semantik: `counter − last_sample` = Anzahl noch ungelesener Samples im
 Ringpuffer; `first_sample(heute) = last_sample(vorher) + 1` im
 lückenlosen Normalbetrieb.
+
+### Datenverlust und Neustart erkennen
+
+Blockiert `loop()` länger als etwa 600 ms (30 freie ADC-Puffer zu je
+20 ms), überschreibt die Bibliothek *Arduino_AdvancedAnalog* Messdaten,
+ohne einen Fehler zu melden. Die Firmware erkennt das am Abstand der
+Puffer-Zeitstempel und meldet es in drei Feldern, die in jeder Antwort
+von `/voltage` stehen, auch bei `"n": 0`:
+
+| Feld | Typ | Bedeutung |
+|---|---|---|
+| `lost_total` | Ganzzahl | Seit dem Start in der ADC-Stufe verlorene 50-Hz-Samples; 0 = kein Verlust |
+| `lost_before` | Ganzzahl | Verlorene Samples, die diese Antwort vor `first_sample` übersprungen hat |
+| `boot_id` | Ganzzahl (32 bit) | Zufallszahl, bei jedem Start neu. Ändert sie sich, wurde das Board neu gestartet und die Nummern beginnen wieder bei 1. 0 = nicht verfügbar |
+
+- Verlorene Samples **behalten ihre Nummer**. `sample_no / 50 Hz` bleibt
+  dadurch auch nach einem Verlust die richtige Zeit. Eine Antwort reicht
+  nie über eine Lücke hinweg.
+- **Abwärtskompatibel**: Alle bisherigen Felder bleiben unverändert. Ein
+  Logger ohne Kenntnis der neuen Felder sieht `first_sample > prev_last + 1`
+  und schreibt seine gewohnte `GAP`-Zeile. Einen Neustart erkennt er
+  dagegen nur, wenn er `boot_id` oder den zurückgesprungenen `counter`
+  auswertet.
+- `overrun` meldet weiterhin nur, dass der **Ringpuffer** überschrieben
+  wurde, der Client also zu spät gefragt hat.
+- Die Nummerierung beginnt erst, wenn das Netzwerk läuft; Samples aus der
+  Startphase werden verworfen.
+- Der Messwert ist auf 65534 von 65535 Stufen begrenzt (3,29995 V am
+  ADC), weil 65535 im Ringpuffer ein verlorenes Sample markiert.
+- Grenze: Eine einzelne Blockade von mehr als 71 Minuten wird zu klein
+  gezählt, weil der 32-bit-Zeitstempel überläuft.
 
 ## Netzwerk
 
@@ -73,10 +108,20 @@ lückenlosen Normalbetrieb.
 
 ## Kompilieren & Flashen
 
+Der Sketch liegt im Repository direkt unter
+`src/firmware/giga_voltage_server.ino`. `arduino-cli` verlangt aber einen
+Sketch-Ordner, der genauso heißt wie die `.ino`-Datei. Deshalb die Datei
+vor dem Bauen in einen solchen Ordner kopieren (PowerShell, im
+Hauptordner des Repositorys; `build/` wird von Git ignoriert):
+
 ```
-arduino-cli compile --fqbn arduino:mbed_giga:giga src/firmware/giga_voltage_server
-arduino-cli upload  --fqbn arduino:mbed_giga:giga -p <COM-PORT> src/firmware/giga_voltage_server
+mkdir build\giga_voltage_server
+copy src\firmware\giga_voltage_server.ino build\giga_voltage_server\
+arduino-cli compile --fqbn arduino:mbed_giga:giga build\giga_voltage_server
+arduino-cli upload  --fqbn arduino:mbed_giga:giga -p <COM-PORT> build\giga_voltage_server
 ```
+
+Nach jeder Änderung am Sketch erneut kopieren.
 
 Benötigt: Board-Paket *Arduino Mbed OS Giga Boards*, Bibliothek
 *Arduino_AdvancedAnalog* (SDRAM-Bibliothek `Portenta_SDRAM` ist im

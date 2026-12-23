@@ -18,10 +18,31 @@ Dazu sind zwei einmalige Anpassungen nötig:
    Skript `src/software/patch_imswitch_opencvcam.py`) erlaubt
    `http://`-Quellen über den Standard-FFMPEG-Backend. Eine Sicherung
    `opencvcam.py.orig` wird angelegt.
-2. **Setup-JSON**: In
+2. **Setup-JSON**: Den Detektor `StripChartCamera` von Hand in
    `ImSwitchConfig/imcontrol_setups/example_virtual_microscope.json`
-   ist der Detektor `StripChartCamera` (OpenCVCamManager,
-   `cameraListIndex: http://localhost:8030/stream.mjpg`) eingetragen.
+   eintragen. Die Datei gehört **nicht** zu diesem Repository: ImSwitch
+   legt sie auf dem PC an, unter Windows im Dokumente-Ordner. Unter
+   `"detectors"` ergänzen:
+
+   ```json
+   "StripChartCamera": {
+       "analogChannel": null,
+       "digitalLine": null,
+       "managerName": "OpenCVCamManager",
+       "managerProperties": {
+           "cameraListIndex": "http://localhost:8030/stream.mjpg",
+           "isRGB": 0,
+           "cameraEffPixelsize": 1,
+           "opencvcam": {}
+       },
+       "forAcquisition": true,
+       "forFocusLock": false
+   }
+   ```
+
+   `opencvcam` muss vorhanden sein, darf aber leer bleiben. Der Eintrag
+   ist aus dem Quellcode von ImSwitchUC2 2.1.85 abgeleitet und noch nicht
+   mit laufendem ImSwitch getestet.
 
 **Startreihenfolge** (wichtig: der Stream muss laufen, bevor ImSwitch
 startet, sonst fällt die Kamera auf einen Mock zurück):
